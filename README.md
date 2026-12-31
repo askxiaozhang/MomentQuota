@@ -12,7 +12,18 @@ Click the timer in the menu bar to check remaining quotas. In **Settings → Lan
 - 浮窗支持置顶、透明度和大小调整。宽度达到 660 点时，两个服务并排显示。
 - 可选专注计时器，支持自定义提醒、暂停、恢复和系统通知。
 
-## 构建与运行
+## Features
+
+- See Codex and Antigravity quota percentages and reset countdowns in your menu bar or floating panel.
+- Quotas refresh every five minutes; you can also refresh manually.
+- Adjustable floating window size and opacity, with an optional always-on-top setting.
+- Optional focus timer with pause, resume, sound and notification settings.
+
+## Build & install · 构建与运行
+
+**Requirements:** Apple Silicon Mac, macOS 13 or later, Xcode Command Line Tools (Swift compiler and macOS SDK), and Python 3. No external Swift packages are required.
+
+The app is currently available as source code. Build it locally using the commands below.
 
 需要 Apple Silicon Mac、macOS 13 或更高版本、含 Swift 编译器和 macOS SDK 的 Xcode 命令行工具、Python 3。无需第三方 Swift 依赖。
 
@@ -23,9 +34,18 @@ bash build.sh
 open build
 ```
 
+Move the generated `build/MomentQuota.app` to Applications and open it. The build is ad-hoc signed locally and is not notarized by Apple. On first launch the app attempts to register a login item, which you can manage in System Settings → General → Login Items & Extensions.
+
 将生成的「MomentQuota.app」移到「应用程序」后打开。构建脚本使用本机临时签名，应用未经 Apple 公证。首次启动会尝试注册登录项，可在系统设置的「通用 → 登录项与扩展」中管理。
 
-## 数据来源与隐私
+## Data sources & privacy · 数据来源与隐私
+
+| Service | Quota source | If unavailable |
+| --- | --- | --- |
+| Codex | Local `codex app-server`, using `account/rateLimits/read` | Sign in to the Codex CLI; choose its executable in Settings if needed. |
+| Antigravity | Local daemon, queried through the loopback interface | Open and sign in to Antigravity, then refresh. Client updates may affect compatibility. |
+
+Quota checks do not start model conversations. MomentQuota uses the signed-in local clients and does not require a separate API key or `.env` file. The clients themselves may use the network to retrieve account data. App preferences and timer state are stored locally. Do not share account information, local paths, daemon files or access tokens in issue reports.
 
 | 服务 | 读取方式 | 无数据时 |
 | --- | --- | --- |
@@ -36,13 +56,17 @@ open build
 
 提交问题时请遮盖账户信息、额度截图和本机路径，不要上传客户端配置、守护进程文件或访问令牌。
 
-## 测试
+## Tests · 测试
+
+Run the following local checks using simulated data:
 
 ```sh
 mkdir -p build
 xcrun swiftc -swift-version 5 Sources/Core.swift Tests/main.swift -o build/checks
 ./build/checks
 ```
+
+The default tests cover quota parsing, reset-time conversion, menu text, timer behavior and timeouts. The optional `./build/checks --live` additionally queries the local Codex account.
 
 默认使用模拟数据，覆盖额度解析、重置日期换算、菜单文案、计时和超时处理。可选的 `./build/checks --live` 会额外查询本机 Codex 账户。
 
