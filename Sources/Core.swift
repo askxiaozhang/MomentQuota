@@ -34,17 +34,95 @@ struct Countdown: Codable {
     }
 }
 
+enum AppLanguage: String {
+    case system, english, chinese
+
+    func usesChinese(preferred: [String] = Locale.preferredLanguages) -> Bool {
+        switch self {
+        case .system: return preferred.first?.lowercased().hasPrefix("zh") == true
+        case .english: return false
+        case .chinese: return true
+        }
+    }
+}
+
+struct DisplaySettings {
+    var language: AppLanguage = .system
+    var zoneID = ""
+    var region: Locale = .autoupdatingCurrent
+
+    init(language: AppLanguage = .system, zoneID: String = "", region: Locale = .autoupdatingCurrent) {
+        self.language = language
+        self.zoneID = TimeZone(identifier: zoneID) == nil ? "" : zoneID
+        self.region = region
+    }
+
+    init(defaults: UserDefaults) {
+        self.init(language: AppLanguage(rawValue: defaults.string(forKey: "interfaceLanguage") ?? "") ?? .system,
+                  zoneID: defaults.string(forKey: "timeZoneID") ?? "")
+    }
+
+    func save(to defaults: UserDefaults) {
+        defaults.set(language.rawValue, forKey: "interfaceLanguage")
+        defaults.set(zoneID, forKey: "timeZoneID")
+    }
+
+    func text(_ english: String, _ chinese: String) -> String {
+        language.usesChinese() ? chinese : english
+    }
+
+    var zone: TimeZone { TimeZone(identifier: zoneID) ?? .autoupdatingCurrent }
+    var zoneName: String {
+        if zoneID.isEmpty { return text("Local Time", "本地时间") }
+        return String(zoneID.split(separator: "/").last ?? "").replacingOccurrences(of: "_", with: " ")
+    }
+
+    // Keep the system region and clock preference when overriding the UI language.
+    var locale: Locale {
+        let code = text("en", "zh")
+        if region.language.languageCode?.identifier == code { return region }
+        var parts = Locale.Components(locale: region)
+        parts.languageComponents = Locale.Language.Components(identifier: code)
+        parts.languageComponents.region = region.region
+        parts.hourCycle = region.hourCycle
+        return Locale(components: parts)
+    }
+
+    func timestamp(_ date: Date, timeOnly: Bool = false) -> String {
+        let style = Date.FormatStyle(locale: locale, timeZone: zone)
+        let time = date.formatted(style.hour().minute())
+        if timeOnly { return time }
+        return date.formatted(style.month(.abbreviated).day()) + text(", ", " ") + time
+    }
+}
+
 struct QuotaWindow: Codable {
     var usedPercent: Double
     var windowDurationMins: Int?
     var resetsAt: Double?
     var remaining: Double { max(0, min(100, 100 - usedPercent)) }
-    var label: String {
-        guard let mins = windowDurationMins else { return "当前周期" }
-        if mins == 10080 { return "每周额度" }
-        if mins >= 1440 && mins % 1440 == 0 { return "\(mins / 1440) 天额度" }
-        if mins >= 60 && mins % 60 == 0 { return "\(mins / 60) 小时额度" }
-        return "\(mins) 分钟额度"
+    func cycle(_ ui: DisplaySettings) -> String {
+        guard let mins = windowDurationMins else { return ui.text("Current", "当前周期") }
+        if mins == 10080 { return ui.text("Weekly", "每周") }
+        if mins >= 1440 && mins % 1440 == 0 { return ui.text("\(mins / 1440)d", "\(mins / 1440) 天") }
+        if mins >= 60 && mins % 60 == 0 { return ui.text("\(mins / 60)h", "\(mins / 60) 小时") }
+        return ui.text("\(mins) min", "\(mins) 分钟")
+    }
+
+    func amount(_ ui: DisplaySettings) -> String {
+        let value = remaining > 0 && remaining < 1 ? "<1%" : "\(Int(remaining.rounded()))%"
+        return ui.text("\(value) left", "剩余 \(value)")
+    }
+
+    func resetLabel(now: Date, ui: DisplaySettings) -> String {
+        guard let reset = resetsAt else { return ui.text("Reset time unavailable", "暂未提供重置时间") }
+        guard reset > now.timeIntervalSince1970 else { return ui.text("Waiting for refresh", "已到重置时间，等待刷新") }
+        let stamp = ui.timestamp(Date(timeIntervalSince1970: reset))
+        return ui.text("Resets \(stamp)", "\(stamp) 重置")
+    }
+
+    func menuSummary(now: Date, ui: DisplaySettings) -> String {
+        "\(cycle(ui))    \(amount(ui))    ·    \(resetLabel(now: now, ui: ui))"
     }
 }
 
@@ -68,14 +146,16 @@ struct QuotaResponse: Decodable {
 
 enum QuotaError: LocalizedError {
     case missingCLI, timeout, service(String), invalidResponse
-    var errorDescription: String? {
+    var errorDescription: String? { message(DisplaySettings(defaults: .standard)) }
+
+    func message(_ ui: DisplaySettings) -> String {
         switch self {
-        case .missingCLI: return "未找到 Codex。请在设置中选择 Codex 程序。"
-        case .timeout: return "额度读取超时，请检查网络后刷新。"
+        case .missingCLI: return ui.text("Choose the Codex executable in Settings.", "未找到 Codex。请在设置中选择 Codex 程序。")
+        case .timeout: return ui.text("Request timed out. Check your connection and refresh.", "额度读取超时，请检查网络后刷新。")
         case .service(let message):
-            if message.lowercased().contains("auth") || message.lowercased().contains("login") { return "请先在 Codex 中登录 ChatGPT 账户，再刷新额度。" }
-            return "额度暂不可用：\(String(message.prefix(180)))"
-        case .invalidResponse: return "Codex 未返回可用额度，请稍后刷新。"
+            if message.lowercased().contains("auth") || message.lowercased().contains("login") { return ui.text("Sign in to ChatGPT in Codex, then refresh.", "请先在 Codex 中登录 ChatGPT 账户，再刷新额度。") }
+            return ui.text("Quota unavailable: ", "额度暂不可用：") + String(message.prefix(180))
+        case .invalidResponse: return ui.text("No quota data from Codex. Try again later.", "Codex 未返回可用额度，请稍后刷新。")
         }
     }
 }
@@ -117,7 +197,7 @@ enum QuotaClient {
             data.append(10)
             try input.fileHandleForWriting.write(contentsOf: data)
         }
-        try send(["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "desktop_reminder", "title": "桌面提醒器", "version": "1.0.0"]]])
+        try send(["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "desktop_reminder", "title": "MomentQuota", "version": "1.0.0"]]])
         var pending = Data()
         while Date().timeIntervalSince(started) < timeout {
             var descriptor = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
@@ -134,7 +214,7 @@ enum QuotaClient {
                 let line = pending.subdata(in: 0..<end)
                 pending.removeSubrange(0...end)
                 guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let id = object["id"] as? Int else { continue }
-                if let error = object["error"] as? [String: Any] { throw QuotaError.service(error["message"] as? String ?? "请求失败") }
+                if let error = object["error"] as? [String: Any] { throw QuotaError.service(error["message"] as? String ?? "Request failed") }
                 if id == 1 {
                     try send(["method": "initialized"])
                     try send(["id": 2, "method": "account/rateLimits/read"])
@@ -166,7 +246,7 @@ final class GravityClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable
         let standard = ISO8601DateFormatter()
         var result = [GravityGroup]()
         for g in groups {
-            let title = (g["displayName"] ?? g["name"] ?? g["groupId"]) as? String ?? "模型组"
+            let title = (g["displayName"] ?? g["name"] ?? g["groupId"]) as? String ?? ""
             var windows = [Int:QuotaWindow]()
             for b in g["buckets"] as? [Object] ?? [] {
                 if b["disabled"] as? Bool == true { continue }
@@ -219,30 +299,5 @@ final class GravityClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable
                let groups = try? parse(body), !groups.isEmpty { return groups }
         }
         return []
-    }
-}
-
-extension QuotaWindow {
-    private static let beijingFormatter: DateFormatter = {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "zh_CN")
-        format.calendar = Calendar(identifier: .gregorian)
-        format.timeZone = TimeZone(identifier: "Asia/Shanghai")!
-        format.dateFormat = "M月d日 HH:mm"
-        return format
-    }()
-    func beijingReset(now: Date) -> String {
-        guard let reset = resetsAt else { return "暂未提供重置时间" }
-        guard reset > now.timeIntervalSince1970 else { return "已到重置时间，等待刷新" }
-        return "预计北京时间 " + Self.beijingFormatter.string(from: Date(timeIntervalSince1970:reset)) + " 重置"
-    }
-}
-
-extension QuotaWindow {
-    func menuSummary(now: Date) -> String {
-        let amount = remaining > 0 && remaining < 1 ? "<1%" : "\(Int(remaining.rounded()))%"
-        let reset = beijingReset(now: now).replacingOccurrences(of: "预计北京时间 ", with: "")
-        let cycle = label.replacingOccurrences(of: "额度", with: "")
-        return "\(cycle)    剩余 \(amount)    ·    \(reset)"
     }
 }

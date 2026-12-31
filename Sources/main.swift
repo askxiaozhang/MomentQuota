@@ -8,12 +8,19 @@ let ink = Color(red: 0.075, green: 0.10, blue: 0.095)
 let muted = Color(red: 0.57, green: 0.64, blue: 0.60)
 
 final class ReminderModel: ObservableObject {
+    @Published var ui = DisplaySettings(defaults: .standard) {
+        didSet {
+            ui.save(to: .standard)
+            if oldValue.language != ui.language { languageChanged?() }
+        }
+    }
+    var languageChanged: (() -> Void)?
     @Published var countdown: Countdown
     @Published var now = Date()
     @Published var buckets: [String: QuotaBucket] = [:]
     @Published var selectedBucket = "codex"
     @Published var quotaUpdated: Date?
-    @Published var quotaError: String?
+    @Published var quotaError: Error?
     @Published var durationEditor = false
     @Published var hours = 0
     @Published var minutes = 25
@@ -23,20 +30,23 @@ final class ReminderModel: ObservableObject {
     @Published var gravity = [GravityGroup]()
     @Published var gravityBusy = false
     @Published var gravityTime: Date?
-    @Published var loginStatus = ""
+    @Published var loginStatus = SMAppService.Status.notRegistered
+    var loginLabel: String {
+        switch loginStatus {
+        case .enabled: return ui.text("On", "已启用")
+        case .requiresApproval: return ui.text("Approval needed", "待批准")
+        default: return ui.text("Login Items", "查看系统登录项")
+        }
+    }
     func setupLogin() {
         let service = SMAppService.mainApp
         let prefs = UserDefaults.standard
         if service.status == .notRegistered && !prefs.bool(forKey: "loginConfigured13") {
             try? service.register()
         }
-        if service.status == .enabled {
-            prefs.set(true, forKey: "loginConfigured13")
-            loginStatus = "已启用"
-        } else {
-            loginStatus = service.status == .requiresApproval ? "待批准" : "查看系统登录项"
-        }
-        prefs.set(loginStatus, forKey:"lastLoginStatus")
+        if service.status == .enabled { prefs.set(true, forKey: "loginConfigured13") }
+        loginStatus = service.status
+        prefs.set(loginLabel, forKey:"lastLoginStatus")
     }
     func refreshGravity() {
         guard !gravityBusy else { return }
@@ -60,7 +70,14 @@ final class ReminderModel: ObservableObject {
     @Published var opacity: Double { didSet { UserDefaults.standard.set(opacity, forKey: "opacity"); applyWindow?() } }
     @Published var sound: Bool { didSet { UserDefaults.standard.set(sound, forKey: "sound") } }
     @Published var notifications: Bool { didSet { UserDefaults.standard.set(notifications, forKey: "notifications") } }
-    @Published var title: String { didSet { UserDefaults.standard.set(title, forKey: "reminderTitle") } }
+    @Published private var customTitle: String?
+    var title: String {
+        get { customTitle ?? ui.text("Focus for a while, then take a break", "专注一会儿，然后休息") }
+        set {
+            customTitle = newValue
+            UserDefaults.standard.set(newValue, forKey: "reminderTitle")
+        }
+    }
     @Published var cliPath: String { didSet { UserDefaults.standard.set(cliPath, forKey: "cliPath") } }
     var applyWindow: (() -> Void)?
     var showWindow: (() -> Void)?
@@ -80,7 +97,7 @@ final class ReminderModel: ObservableObject {
         opacity = d.object(forKey: "opacity") as? Double ?? 1
         sound = d.object(forKey: "sound") as? Bool ?? true
         notifications = d.bool(forKey: "notifications")
-        title = d.string(forKey: "reminderTitle") ?? "专注一会儿，然后休息"
+        customTitle = d.string(forKey: "reminderTitle")
         cliPath = d.string(forKey: "cliPath") ?? ""
         ticker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
         quotaTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refreshQuota() }
@@ -103,7 +120,7 @@ final class ReminderModel: ObservableObject {
         NSApp.requestUserAttention(.criticalRequest)
         if notifications {
             let content = UNMutableNotificationContent()
-            content.title = "倒计时结束"; content.body = title
+            content.title = ui.text("Time’s up", "倒计时结束"); content.body = title
             if sound { content.sound = .default }
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
@@ -128,7 +145,7 @@ final class ReminderModel: ObservableObject {
                 case .success(let response):
                     self.buckets = response.buckets; self.quotaUpdated = Date(); self.quotaError = nil
                     if self.buckets[self.selectedBucket] == nil { self.selectedBucket = self.buckets.keys.sorted().first ?? "codex" }
-                case .failure(let error): self.quotaError = error.localizedDescription
+                case .failure(let error): self.quotaError = error
                 }
             }
         }
@@ -196,18 +213,19 @@ struct IconButton: View {
 
 struct ReminderView: View {
     @ObservedObject var model: ReminderModel
+    private var ui: DisplaySettings { model.ui }
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.height < 490
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Image(systemName: "circle.dotted.circle.fill").foregroundStyle(mint).font(.system(size: 17))
-                    Text("此刻").font(.system(size: 14, weight: .semibold))
-                    DragArea().frame(maxWidth: .infinity).frame(height: 30).accessibilityLabel("拖动窗口")
-                    IconButton(icon: model.pin ? "pin.fill" : "pin", label: model.pin ? "取消置顶" : "置顶窗口", selected: model.pin) { model.pin.toggle() }
-                    IconButton(icon: "slider.horizontal.3", label: "窗口设置", selected: model.settings) { model.settings.toggle() }
+                    Text("MomentQuota").fixedSize().font(.system(size: 14, weight: .semibold))
+                    DragArea().frame(maxWidth: .infinity).frame(height: 30).accessibilityLabel(ui.text("Drag window", "拖动窗口"))
+                    IconButton(icon: model.pin ? "pin.fill" : "pin", label: model.pin ? ui.text("Unpin", "取消置顶") : ui.text("Keep on top", "置顶窗口"), selected: model.pin) { model.pin.toggle() }
+                    IconButton(icon: "slider.horizontal.3", label: ui.text("Settings", "窗口设置"), selected: model.settings) { model.settings.toggle() }
                         .popover(isPresented: $model.settings, arrowEdge: .bottom) { SettingsView(model: model) }
-                    IconButton(icon: "minus", label: "收起到菜单栏") { NSApp.keyWindow?.orderOut(nil) }
+                    IconButton(icon: "minus", label: ui.text("Hide in menu bar", "收起到菜单栏")) { NSApp.keyWindow?.orderOut(nil) }
                 }.padding(.bottom, 14)
 
                 ScrollView(showsIndicators: false) {
@@ -222,16 +240,16 @@ struct ReminderView: View {
                             VStack(spacing: 12) {
                 HStack {
                     Circle().fill(model.countdown.completed ? Color.orange : mint).frame(width: 5, height: 5)
-                    Text(model.countdown.completed ? "时间到了，歇一歇" : model.countdown.running ? "倒计时进行中" : "倒计时")
+                    Text(model.countdown.completed ? ui.text("Time’s up. Take a break.", "时间到了，歇一歇") : model.countdown.running ? ui.text("Timer running", "倒计时进行中") : ui.text("Countdown", "倒计时"))
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(muted)
                     Spacer()
-                    Text("COUNTDOWN").font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1.5).foregroundStyle(muted.opacity(0.7))
+                    Text(ui.text("TIMER", "计时器")).font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1.5).foregroundStyle(muted.opacity(0.7))
                 }
 
                 if model.showReminderText {
-                TextField("提醒内容", text: $model.title).textFieldStyle(.plain)
+                TextField(ui.text("Reminder", "提醒内容"), text: $model.title).textFieldStyle(.plain)
                     .font(.system(size: compact ? 14 : 16, weight: .medium)).multilineTextAlignment(.center)
-                    .foregroundStyle(Color.white.opacity(0.85)).accessibilityLabel("提醒内容")
+                    .foregroundStyle(Color.white.opacity(0.85)).accessibilityLabel(ui.text("Reminder", "提醒内容"))
                 }
                 Button {
                     let total = Int(model.countdown.duration)
@@ -242,7 +260,7 @@ struct ReminderView: View {
                         .font(.system(size: min(compact ? 62 : 76, geometry.size.width / (model.seconds >= 3600 ? 6 : 4.6)), weight: .light, design: .rounded))
                         .monospacedDigit().tracking(-2).foregroundStyle(model.countdown.completed ? Color.orange : Color.white)
                         .contentTransition(.numericText()).frame(maxWidth: .infinity)
-                }.buttonStyle(.plain).help("设置倒计时时长").accessibilityLabel("倒计时 \(Countdown.format(model.seconds))，点击设置时长")
+                }.buttonStyle(.plain).help(ui.text("Set duration", "设置倒计时时长")).accessibilityLabel(ui.text("Timer \(Countdown.format(model.seconds)), click to set duration", "倒计时 \(Countdown.format(model.seconds))，点击设置时长"))
                     .popover(isPresented: $model.durationEditor) { durationPicker }
                 GeometryReader { bar in
                     Capsule().fill(Color.white.opacity(0.075))
@@ -251,7 +269,7 @@ struct ReminderView: View {
 
                 HStack(spacing: 7) {
                     ForEach([5, 25, 50], id: \.self) { min in
-                        Button("\(min) 分钟") { model.setDuration(min * 60) }
+                        Button(ui.text("\(min) min", "\(min) 分钟")) { model.setDuration(min * 60) }
                             .buttonStyle(.plain).font(.system(size: 11))
                             .foregroundStyle(model.countdown.duration == Double(min * 60) ? mint : muted)
                             .padding(.horizontal, 12).padding(.vertical, 7)
@@ -259,30 +277,32 @@ struct ReminderView: View {
                     }
                     Button { let total = Int(model.countdown.duration); model.hours = total / 3600; model.minutes = total / 60 % 60; model.editSeconds = total % 60; model.durationEditor = true } label: {
                         Image(systemName: "ellipsis").frame(width: 24, height: 27)
-                    }.buttonStyle(.plain).foregroundStyle(muted).help("自定义时长")
+                    }.buttonStyle(.plain).foregroundStyle(muted).help(ui.text("Custom duration", "自定义时长"))
                 }.padding(.top, compact ? 10 : 16)
 
                 HStack(spacing: 10) {
                     Button(action: model.toggle) {
-                        Label(model.countdown.running ? "暂停" : model.countdown.completed ? "再来一次" : "开始", systemImage: model.countdown.running ? "pause.fill" : "play.fill")
+                        Label(model.countdown.running ? ui.text("Pause", "暂停") : model.countdown.completed ? ui.text("Restart", "再来一次") : ui.text("Start", "开始"), systemImage: model.countdown.running ? "pause.fill" : "play.fill")
                             .font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 39)
                             .foregroundStyle(ink).background(mint, in: RoundedRectangle(cornerRadius: 12))
                     }.buttonStyle(.plain).keyboardShortcut(.space, modifiers: [])
                     Button(action: model.reset) {
                         Image(systemName: "arrow.counterclockwise").font(.system(size: 14)).frame(width: 42, height: 39)
                             .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
-                    }.buttonStyle(.plain).help("重置倒计时").accessibilityLabel("重置倒计时")
+                    }.buttonStyle(.plain).help(ui.text("Reset Timer", "重置倒计时")).accessibilityLabel(ui.text("Reset Timer", "重置倒计时"))
                 }
                             }.padding(.top, 4)
                         }
                     }.frame(maxWidth: .infinity)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 HStack(spacing: 4) {
-                    Text(model.quotaUpdated == nil ? "额度每 5 分钟自动更新" : "Codex 更新于 \(model.quotaUpdated!.formatted(date: .omitted, time: .shortened)) · 每 5 分钟刷新")
+                    Text((model.quotaUpdated.map { "Codex " + ui.timestamp($0, timeOnly: true) + " · " } ?? "")
+                         + ui.zoneName + ui.text(" · Every 5 min", " · 每 5 分钟刷新"))
+                        .lineLimit(1).minimumScaleFactor(0.8)
                         .font(.system(size: 9)).foregroundStyle(muted.opacity(0.8))
                     Spacer()
                     Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 9)).foregroundStyle(muted)
-                        .overlay { ResizeGrip().frame(width: 25, height: 25).help("拖动调整窗口大小") }
+                        .overlay { ResizeGrip().frame(width: 25, height: 25).help(ui.text("Drag to resize", "拖动调整窗口大小")) }
                 }.padding(.top, compact ? 8 : 12)
             }.padding(compact ? 18 : 22)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -296,28 +316,28 @@ struct ReminderView: View {
         VStack(alignment: .leading, spacing: compact ? 10 : 12) {
             HStack {
                 Image(systemName: "terminal").foregroundStyle(mint).font(.system(size: 12))
-                Text("Codex 剩余额度").font(.system(size: 12, weight: .semibold))
+                Text(ui.text("Codex quota", "Codex 剩余额度")).font(.system(size: 12, weight: .semibold))
                 Spacer()
                 if let plan = model.activeBucket?.planType { Text(plan.uppercased()).font(.system(size: 9, weight: .semibold)).foregroundStyle(muted) }
                 Button(action: model.refreshQuota) {
                     if model.refreshing { ProgressView().controlSize(.mini).frame(width: 16, height: 16) }
                     else { Image(systemName: "arrow.clockwise").font(.system(size: 11)).foregroundStyle(muted).frame(width: 16, height: 16) }
-                }.buttonStyle(.plain).disabled(model.refreshing).help("刷新额度").accessibilityLabel("刷新额度")
+                }.buttonStyle(.plain).disabled(model.refreshing).help(ui.text("Refresh quotas", "刷新额度")).accessibilityLabel(ui.text("Refresh quotas", "刷新额度"))
             }
             if model.buckets.count > 1 {
-                Picker("额度类型", selection: $model.selectedBucket) {
+                Picker(ui.text("Quota type", "额度类型"), selection: $model.selectedBucket) {
                     ForEach(model.buckets.keys.sorted(), id: \.self) { key in Text(model.buckets[key]?.limitName ?? key).tag(key) }
                 }.labelsHidden().controlSize(.small)
             }
             if let bucket = model.activeBucket {
-                if let primary = bucket.primary { QuotaRow(window: primary, now: model.now, prominent: !model.showCountdown && !compact) }
-                if let secondary = bucket.secondary { QuotaRow(window: secondary, now: model.now, prominent: !model.showCountdown && !compact) }
-                if bucket.primary == nil && bucket.secondary == nil { Text("此账户暂未提供周期额度").font(.system(size: 11)).foregroundStyle(muted) }
+                if let primary = bucket.primary { QuotaRow(window: primary, now: model.now, ui: ui, prominent: !model.showCountdown && !compact) }
+                if let secondary = bucket.secondary { QuotaRow(window: secondary, now: model.now, ui: ui, prominent: !model.showCountdown && !compact) }
+                if bucket.primary == nil && bucket.secondary == nil { Text(ui.text("No quota windows for this account.", "此账户暂未提供周期额度")).font(.system(size: 11)).foregroundStyle(muted) }
             } else if model.quotaError == nil {
-                Text("正在读取当前登录账户…").font(.system(size: 11)).foregroundStyle(muted).frame(maxWidth: .infinity, minHeight: 45, alignment: .leading)
+                Text(ui.text("Checking signed-in account…", "正在读取当前登录账户…")).font(.system(size: 11)).foregroundStyle(muted).frame(maxWidth: .infinity, minHeight: 45, alignment: .leading)
             }
             if let error = model.quotaError {
-                Text((model.quotaUpdated == nil ? "" : "上次数据 · ") + error).font(.system(size: 10)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text((model.quotaUpdated == nil ? "" : ui.text("Last update · ", "上次数据 · ")) + ((error as? QuotaError)?.message(ui) ?? error.localizedDescription)).font(.system(size: 10)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }.padding(compact ? 12 : 14).background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 15))
     }
@@ -325,36 +345,36 @@ struct ReminderView: View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
                 Image(systemName:"sparkles").foregroundStyle(mint)
-                Text("Antigravity 剩余额度").fontWeight(.semibold)
+                Text(ui.text("Antigravity quota", "Antigravity 剩余额度")).fontWeight(.semibold)
                 Spacer()
-                if let time = model.gravityTime { Text(time,style:.time).font(.caption2).foregroundStyle(muted) }
+                if let time = model.gravityTime { Text(ui.timestamp(time, timeOnly: true)).font(.caption2).foregroundStyle(muted) }
                 Button(action:model.refreshGravity) {
                     Image(systemName:"arrow.clockwise").foregroundStyle(muted)
-                }.buttonStyle(.plain).disabled(model.gravityBusy).help("刷新 Antigravity")
+                }.buttonStyle(.plain).disabled(model.gravityBusy).help(ui.text("Refresh Antigravity", "刷新 Antigravity"))
             }
             if model.gravity.isEmpty {
-                Text(model.gravityBusy ? "正在读取本机额度…" : "未获取到额度，请打开 Antigravity 并登录后刷新。")
+                Text(model.gravityBusy ? ui.text("Checking quotas…", "正在读取本机额度…") : ui.text("Open Antigravity, sign in, then refresh.", "未获取到额度，请打开 Antigravity 并登录后刷新。"))
                     .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
             }
             ForEach(model.gravity.indices,id:\.self) { i in
                 let group = model.gravity[i]
                 Divider()
-                Text(group.name).fontWeight(.semibold)
+                Text(group.name.isEmpty ? ui.text("Model group", "模型组") : group.name).fontWeight(.semibold)
                 ForEach([10080,300],id:\.self) { mins in
                     HStack(spacing:5) {
-                        Text(mins == 300 ? "5 小时" : "每周").foregroundStyle(muted)
+                        Text(mins == 300 ? ui.text("5h", "5 小时") : ui.text("Weekly", "每周")).foregroundStyle(muted)
                         Spacer(minLength:2)
                         if let w = group.windows[mins] {
                             if w.resetsAt != nil {
-                                let row = QuotaRow(window:w,now:model.now)
+                                let row = QuotaRow(window:w,now:model.now,ui:ui)
                                 Text(row.resetClock).monospacedDigit().foregroundStyle(.yellow).help(row.resetLabel)
                             }
                             Text("\(Int(w.remaining.rounded()))%").fontWeight(.bold)
                                 .foregroundStyle(w.remaining <= 20 ? Color.orange : mint).frame(width:46,alignment:.trailing)
-                        } else { Text("暂无数据").foregroundStyle(muted) }
+                        } else { Text(ui.text("No data", "暂无数据")).foregroundStyle(muted) }
                     }.lineLimit(1).minimumScaleFactor(0.75)
                     if let w = group.windows[mins] {
-                        Text(w.beijingReset(now:model.now))
+                        Text(w.resetLabel(now: model.now, ui: ui))
                             .font(.system(size:12,weight:.medium)).monospacedDigit()
                             .foregroundStyle(Color.white.opacity(w.resetsAt == nil ? 0.55 : 0.9))
                             .lineLimit(1).minimumScaleFactor(0.8)
@@ -366,14 +386,14 @@ struct ReminderView: View {
     }
     var durationPicker: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("设置倒计时").font(.headline)
+            Text(ui.text("Set Timer", "设置倒计时")).font(.headline)
             HStack(spacing: 8) {
-                durationField("时", value: $model.hours, range: 0...99)
-                durationField("分", value: $model.minutes, range: 0...59)
-                durationField("秒", value: $model.editSeconds, range: 0...59)
+                durationField(ui.text("Hours", "时"), value: $model.hours, range: 0...99)
+                durationField(ui.text("Minutes", "分"), value: $model.minutes, range: 0...59)
+                durationField(ui.text("Seconds", "秒"), value: $model.editSeconds, range: 0...59)
             }
-            Text("更改时长会重置当前倒计时").font(.caption).foregroundStyle(.secondary)
-            Button("应用时长") { model.setDuration(model.hours * 3600 + model.minutes * 60 + model.editSeconds); model.durationEditor = false }
+            Text(ui.text("Changing the duration resets the timer.", "更改时长会重置当前倒计时")).font(.caption).foregroundStyle(.secondary)
+            Button(ui.text("Apply", "应用时长")) { model.setDuration(model.hours * 3600 + model.minutes * 60 + model.editSeconds); model.durationEditor = false }
                 .buttonStyle(.borderedProminent).tint(mint).foregroundStyle(ink).disabled(model.hours + model.minutes + model.editSeconds == 0)
         }.padding(20).frame(width: 300).preferredColorScheme(.dark)
     }
@@ -389,29 +409,28 @@ struct ReminderView: View {
 struct QuotaRow: View {
     var window: QuotaWindow
     var now: Date
+    var ui: DisplaySettings
     var prominent = false
-    var resetLabel: String {
-        guard let reset = window.resetsAt else { return "" }
-        return reset <= now.timeIntervalSince1970 ? "已到重置时间，等待刷新" : "\(Date(timeIntervalSince1970: reset).formatted(.dateTime.locale(Locale(identifier: "zh_CN")).month().day().hour().minute())) 重置"
-    }
+    var resetLabel: String { window.resetLabel(now: now, ui: ui) }
     var resetClock: String {
         guard let reset = window.resetsAt else { return "--:--:--" }
         let total = max(0, Int(ceil(reset - now.timeIntervalSince1970)))
-        if total == 0 { return "等待刷新" }
+        if total == 0 { return ui.text("Refreshing…", "等待刷新") }
         let clock = String(format: "%02d:%02d:%02d", total / 3600 % 24, total / 60 % 60, total % 60)
-        return total >= 86400 ? "\(total / 86400)天 " + clock : clock
+        return total >= 86400 ? ui.text("\(total / 86400)d ", "\(total / 86400)天 ") + clock : clock
     }
     var body: some View {
         VStack(alignment: .leading, spacing: prominent ? 8 : 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(window.label + " · 距重置")
+                Text(window.cycle(ui) + ui.text(" · Resets in", "额度 · 距重置"))
                     .font(.system(size: prominent ? 12 : 11, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.85))
                 Spacer(minLength: 0)
-                Text("剩余 \(Int(window.remaining.rounded()))%")
+                Text(window.amount(ui))
                     .font(.system(size: prominent ? 17 : 15, weight: .semibold, design: .rounded)).monospacedDigit()
                     .foregroundStyle(window.remaining <= 15 ? .orange : mint)
             }
+            .lineLimit(1).minimumScaleFactor(0.8)
             if window.resetsAt != nil {
                 Text(resetClock)
                     .font(.system(size: prominent ? 36 : 28, weight: .bold, design: .rounded))
@@ -419,7 +438,7 @@ struct QuotaRow: View {
                     .foregroundStyle(Color(red: 1, green: 0.84, blue: 0.40))
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel("距离重置 " + resetClock)
+                    .accessibilityLabel(ui.text("Resets in ", "距离重置 ") + resetClock)
                 Text(resetLabel)
                     .font(.system(size: prominent ? 17 : 15, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.96))
@@ -438,60 +457,95 @@ struct QuotaRow: View {
 
 struct SettingsView: View {
     @ObservedObject var model: ReminderModel
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("窗口设置").font(.headline)
-            Toggle("显示倒计时", isOn: $model.showCountdown).toggleStyle(.switch).controlSize(.small)
-            if model.showCountdown {
-                Toggle("显示提醒文案", isOn: $model.showReminderText).toggleStyle(.switch).controlSize(.small)
+    private var ui: DisplaySettings { model.ui }
+    private static let areas = Dictionary(grouping: TimeZone.knownTimeZoneIdentifiers.filter { $0.contains("/") }) {
+        String($0.prefix { $0 != "/" })
+    }
+
+    private var timeZoneMenu: some View {
+        Menu {
+            Button(ui.text("Local Time", "本地时间") + " · " + TimeZone.current.identifier) { model.ui.zoneID = "" }
+            Button("UTC") { model.ui.zoneID = "UTC" }
+            Divider()
+            ForEach(Self.areas.keys.sorted(), id: \.self) { area in
+                Menu(area) {
+                    ForEach(Self.areas[area] ?? [], id: \.self) { id in
+                        Button(String(id.dropFirst(area.count + 1)).replacingOccurrences(of: "_", with: " ")) {
+                            model.ui.zoneID = id
+                        }
+                    }
+                }
             }
-            Toggle("始终置顶 · 显示在所有桌面", isOn: $model.pin).toggleStyle(.switch).controlSize(.small)
+        } label: {
+            Text(ui.zoneID.isEmpty ? ui.zoneName : ui.zoneID.replacingOccurrences(of: "_", with: " "))
+                .lineLimit(1).truncationMode(.middle)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(ui.text("Settings", "窗口设置")).font(.headline)
+            Picker(ui.text("Language", "语言"), selection: $model.ui.language) {
+                Text(ui.text("System", "跟随系统")).tag(AppLanguage.system)
+                Text("English").tag(AppLanguage.english)
+                Text("简体中文").tag(AppLanguage.chinese)
+            }.pickerStyle(.segmented)
+            HStack {
+                Text(ui.text("Time zone", "时区")).fixedSize()
+                timeZoneMenu
+            }
+            Divider()
+            Toggle(ui.text("Show timer", "显示倒计时"), isOn: $model.showCountdown).toggleStyle(.switch).controlSize(.small)
+            if model.showCountdown {
+                Toggle(ui.text("Show reminder text", "显示提醒文案"), isOn: $model.showReminderText).toggleStyle(.switch).controlSize(.small)
+            }
+            Toggle(ui.text("Keep on top across desktops", "始终置顶 · 显示在所有桌面"), isOn: $model.pin).toggleStyle(.switch).controlSize(.small)
             VStack(alignment: .leading, spacing: 8) {
-                Text("窗口尺寸").font(.subheadline)
+                Text(ui.text("Window size", "窗口尺寸")).font(.subheadline)
                 HStack {
-                    TextField("宽", value: $model.width, format: .number).textFieldStyle(.roundedBorder)
+                    TextField(ui.text("Width", "宽"), value: $model.width, format: .number).textFieldStyle(.roundedBorder)
                     Text("×").foregroundStyle(.secondary)
-                    TextField("高", value: $model.height, format: .number).textFieldStyle(.roundedBorder)
+                    TextField(ui.text("Height", "高"), value: $model.height, format: .number).textFieldStyle(.roundedBorder)
                     Text("pt").font(.caption).foregroundStyle(.secondary)
-                    Button("应用") { model.resizeWindow?(CGFloat(model.width), CGFloat(model.height)) }
+                    Button(ui.text("Apply", "应用")) { model.resizeWindow?(CGFloat(model.width), CGFloat(model.height)) }
                 }
                 HStack {
-                    Button("小巧") { model.width = 310; model.height = model.showCountdown ? 490 : 400; model.resizeWindow?(CGFloat(model.width), CGFloat(model.height)) }
-                    Button("标准") { model.width = 360; model.height = model.showCountdown ? 990 : 820; model.resizeWindow?(CGFloat(model.width), CGFloat(model.height)) }
-                    Button("宽松") { model.width = 420; model.height = model.showCountdown ? 740 : 500; model.resizeWindow?(CGFloat(model.width), CGFloat(model.height)) }
+                    Button(ui.text("Compact", "小巧")) { model.width = 310; model.height = model.showCountdown ? 490 : 400; model.resizeWindow?(CGFloat(model.width), CGFloat(model.height)) }
+                    Button(ui.text("Standard", "标准")) { model.width = 360; model.height = model.showCountdown ? 990 : 820; model.resizeWindow?(CGFloat(model.width), CGFloat(model.height)) }
+                    Button(ui.text("Roomy", "宽松")) { model.width = 420; model.height = model.showCountdown ? 740 : 500; model.resizeWindow?(CGFloat(model.width), CGFloat(model.height)) }
                 }.controlSize(.small)
-                Text("也可拖动右下角；最小 300 × \(model.showCountdown ? 430 : 380)").font(.caption2).foregroundStyle(.secondary)
+                Text(ui.text("Drag the lower-right corner · Min. 300 × \(model.showCountdown ? 430 : 380)", "也可拖动右下角；最小 300 × \(model.showCountdown ? 430 : 380)")).font(.caption2).foregroundStyle(.secondary)
             }
-            HStack { Text("透明度"); Slider(value: $model.opacity, in: 0.4...1); Text("\(Int(model.opacity * 100))%").monospacedDigit().frame(width: 36) }
+            HStack { Text(ui.text("Opacity", "透明度")); Slider(value: $model.opacity, in: 0.4...1); Text("\(Int(model.opacity * 100))%").monospacedDigit().fixedSize().frame(width: 44) }
             Divider()
-            Toggle("到时播放提示音", isOn: $model.sound).toggleStyle(.switch).controlSize(.small)
-            Toggle("同时发送系统通知", isOn: Binding(get: { model.notifications }, set: { model.enableNotifications($0) })).toggleStyle(.switch).controlSize(.small)
+            Toggle(ui.text("Play a sound when the timer ends", "到时播放提示音"), isOn: $model.sound).toggleStyle(.switch).controlSize(.small)
+            Toggle(ui.text("Send a notification", "同时发送系统通知"), isOn: Binding(get: { model.notifications }, set: { model.enableNotifications($0) })).toggleStyle(.switch).controlSize(.small)
             VStack(alignment: .leading, spacing: 6) {
-                Button("登录时启动 · " + model.loginStatus) {
+                Button(ui.text("Launch at Login · ", "登录时启动 · ") + model.loginLabel) {
                     if SMAppService.mainApp.status == .notRegistered {
                         UserDefaults.standard.removeObject(forKey:"loginConfigured13")
                         model.setupLogin()
                     }
-                    if model.loginStatus != "已启用" { SMAppService.openSystemSettingsLoginItems() }
+                    if model.loginStatus != .enabled { SMAppService.openSystemSettingsLoginItems() }
                 }.onAppear { model.setupLogin() }
-                Text("Codex 额度来源").font(.subheadline)
-                Text("读取此电脑 Codex 当前登录账户，每 5 分钟更新。").font(.caption).foregroundStyle(.secondary)
+                Text(ui.text("Codex quota source", "Codex 额度来源")).font(.subheadline)
+                Text(ui.text("Checks the signed-in Codex account every 5 minutes.", "读取此电脑 Codex 当前登录账户，每 5 分钟更新。")).font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Text(model.cliPath.isEmpty ? "自动查找 Codex 程序" : model.cliPath).lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
+                    Text(model.cliPath.isEmpty ? ui.text("Find Codex automatically", "自动查找 Codex 程序") : model.cliPath).lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("选择…") {
+                    Button(ui.text("Choose…", "选择…")) {
                         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.canChooseFiles = true
-                        panel.showsHiddenFiles = true; panel.message = "选择 Codex 命令行程序"
+                        panel.showsHiddenFiles = true; panel.message = ui.text("Choose the Codex executable", "选择 Codex 命令行程序")
                         if panel.runModal() == .OK, let url = panel.url { model.cliPath = url.path; model.refreshQuota() }
                     }
                 }
-                if !model.cliPath.isEmpty { Button("恢复自动查找") { model.cliPath = ""; model.refreshQuota() }.font(.caption) }
+                if !model.cliPath.isEmpty { Button(ui.text("Find automatically", "恢复自动查找")) { model.cliPath = ""; model.refreshQuota() }.font(.caption) }
             }
             Divider()
             HStack {
-                Text("此刻 · 桌面提醒器 1.2").font(.caption).foregroundStyle(.secondary)
+                Text("MomentQuota " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("退出") { NSApp.terminate(nil) }
+                Button(ui.text("Quit", "退出")) { NSApp.terminate(nil) }
             }
         }.padding(20).frame(width: 335).preferredColorScheme(.dark)
             .onChange(of: model.showCountdown) { visible in model.height = visible ? 990 : 820 }
@@ -508,6 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var window: ReminderPanel!
     var statusItem: NSStatusItem!
     var model: ReminderModel!
+    private var ui: DisplaySettings { model.ui }
     var menuTimer: Timer?
     func applicationDidFinishLaunching(_ notification: Notification) {
         model = ReminderModel()
@@ -517,9 +572,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 DispatchQueue.main.asyncAfter(deadline:.now()+10) { self?.model.refreshGravity() }
             }
         }
-        installMenu()
         window = ReminderPanel(contentRect: NSRect(x: 100, y: 100, width: 360, height: 550), styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
-        window.title = "此刻 · 桌面提醒器"
+        window.title = "MomentQuota"
         window.minSize = NSSize(width: 300, height: model.showCountdown ? 430 : 380); window.maxSize = NSSize(width: 1200, height: 1200)
         window.isOpaque = false; window.backgroundColor = .clear; window.hasShadow = true
         window.isReleasedWhenClosed = false; window.hidesOnDeactivate = false
@@ -536,9 +590,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         applyWindow()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "timer", accessibilityDescription: "此刻提醒器")
-        statusItem.button?.imagePosition = .imageLeading
-        statusItem.button?.toolTip = "此刻 · 查看 Codex 和 Antigravity 额度"
+        model.languageChanged = { [weak self] in self?.updateLanguage() }
+        updateLanguage()
         let menu = NSMenu()
         menu.delegate = self
         populateQuotaMenu(menu)
@@ -550,83 +603,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         UNUserNotificationCenter.current().delegate = self
         show(); model.tick(); model.refreshQuota()
     }
+    func updateLanguage() {
+        installMenu()
+        statusItem.button?.image = NSImage(systemSymbolName: "timer", accessibilityDescription: "MomentQuota")
+        statusItem.button?.imagePosition = .imageLeading
+        statusItem.button?.toolTip = ui.text("MomentQuota · Codex and Antigravity quotas", "MomentQuota · 查看 Codex 和 Antigravity 额度")
+    }
     func menuNeedsUpdate(_ menu: NSMenu) {
         populateQuotaMenu(menu)
     }
     func populateQuotaMenu(_ menu: NSMenu) {
         menu.removeAllItems()
         let now = Date()
-        func line(_ text: String, heading: Bool = false, warning: Bool = false) {
+        func line(_ text: String, heading: Bool = false, warning: Bool = false, highlight: String? = nil) {
             let item = NSMenuItem(title:text, action:nil, keyEquivalent:"")
             item.isEnabled = false
             let font = heading ? NSFont.systemFont(ofSize:13,weight:.semibold) : NSFont.monospacedDigitSystemFont(ofSize:12,weight:.regular)
             let value = NSMutableAttributedString(string:text,attributes:[.font:font,.foregroundColor:warning ? NSColor.systemOrange : NSColor.labelColor])
-            if let range = text.range(of:"剩余 [<0-9]+%",options:.regularExpression) {
+            if let highlight, let range = text.range(of: highlight) {
                 value.addAttributes([.font:NSFont.monospacedDigitSystemFont(ofSize:12,weight:.bold),.foregroundColor:warning ? NSColor.systemOrange : NSColor.systemGreen],range:NSRange(range,in:text))
             }
             item.attributedTitle = value
             menu.addItem(item)
         }
         func row(_ w: QuotaWindow) {
-            line(w.menuSummary(now:now),warning:w.remaining <= 20)
+            line(w.menuSummary(now: now, ui: ui), warning: w.remaining <= 20, highlight: w.amount(ui))
         }
-        line("剩余额度    ·    预计重置时间为北京时间",heading:true)
+        line(ui.text("Remaining quota · Reset times", "剩余额度 · 预计重置时间") + " (\(ui.zoneName))",heading:true)
         menu.addItem(.separator())
         line("Codex" + (model.activeBucket?.planType.map { "  ·  " + $0.uppercased() } ?? ""),heading:true)
         if model.quotaError != nil {
-            line(model.quotaUpdated.map { "刷新失败，以下为 " + $0.formatted(date:.abbreviated,time:.shortened) + " 数据" } ?? "暂未读取到 Codex 额度",warning:true)
+            line(model.quotaUpdated.map { ui.text("Refresh failed · Data from ", "刷新失败 · 数据更新于 ") + ui.timestamp($0) } ?? ui.text("Codex quota unavailable", "暂未读取到 Codex 额度"),warning:true)
         }
         let windows = [model.activeBucket?.primary,model.activeBucket?.secondary].compactMap { $0 }
-        if windows.isEmpty && model.quotaError == nil { line(model.refreshing ? "正在读取…" : "暂无周期额度") }
+        if windows.isEmpty && model.quotaError == nil { line(model.refreshing ? ui.text("Loading…", "正在读取…") : ui.text("No quota windows", "暂无周期额度")) }
         for w in windows { row(w) }
         if model.gravity.isEmpty {
             menu.addItem(.separator())
             line("Antigravity",heading:true)
-            line(model.gravityBusy ? "正在读取…" : "请打开 Antigravity 并登录后刷新")
+            line(model.gravityBusy ? ui.text("Loading…", "正在读取…") : ui.text("Open Antigravity, sign in, then refresh.", "请打开 Antigravity 并登录后刷新"))
         }
         for group in model.gravity {
             menu.addItem(.separator())
-            line("Antigravity  ·  " + group.name,heading:true)
+            line("Antigravity  ·  " + (group.name.isEmpty ? ui.text("Model group", "模型组") : group.name),heading:true)
             for minutes in [300,10080] {
                 if let w = group.windows[minutes] { row(w) }
-                else { line(minutes == 300 ? "5 小时    暂无数据" : "每周    暂无数据") }
+                else { line(minutes == 300 ? ui.text("5h    No data", "5 小时    暂无数据") : ui.text("Weekly    No data", "每周    暂无数据")) }
             }
         }
         menu.addItem(.separator())
         func command(_ title:String, _ action:Selector, _ key:String = "") {
             menu.addItem(withTitle:title,action:action,keyEquivalent:key).target = self
         }
-        command("刷新全部额度",#selector(refreshQuota))
-        if window.isVisible { command("收起提醒器",#selector(hidePanel)) }
-        else { command("显示提醒器",#selector(show)) }
-        command("窗口设置…",#selector(settings))
+        command(ui.text("Refresh All Quotas", "刷新全部额度"),#selector(refreshQuota))
+        if window.isVisible { command(ui.text("Hide MomentQuota", "收起提醒器"),#selector(hidePanel)) }
+        else { command(ui.text("Show MomentQuota", "显示提醒器"),#selector(show)) }
+        command(ui.text("Settings…", "窗口设置…"),#selector(settings))
         menu.addItem(.separator())
-        command("开始 / 暂停",#selector(toggleTimer))
-        command("重置倒计时",#selector(resetTimer))
+        command(ui.text("Start / Pause", "开始 / 暂停"),#selector(toggleTimer))
+        command(ui.text("Reset Timer", "重置倒计时"),#selector(resetTimer))
         menu.addItem(.separator())
-        command("退出此刻",#selector(quit),"q")
+        command(ui.text("Quit MomentQuota", "退出此刻"),#selector(quit),"q")
     }
     @objc func hidePanel() { window.orderOut(nil) }
     func installMenu() {
         let main = NSMenu()
         let applicationItem = NSMenuItem()
-        let applicationMenu = NSMenu(title: "此刻提醒器")
-        let show = applicationMenu.addItem(withTitle: "显示提醒器", action: #selector(show), keyEquivalent: "0")
+        let applicationMenu = NSMenu(title: "MomentQuota")
+        let show = applicationMenu.addItem(withTitle: ui.text("Show MomentQuota", "显示提醒器"), action: #selector(show), keyEquivalent: "0")
         show.target = self
-        let settings = applicationMenu.addItem(withTitle: "窗口设置…", action: #selector(settings), keyEquivalent: ",")
+        let settings = applicationMenu.addItem(withTitle: ui.text("Settings…", "窗口设置…"), action: #selector(settings), keyEquivalent: ",")
         settings.target = self
         applicationMenu.addItem(.separator())
-        let quit = applicationMenu.addItem(withTitle: "退出此刻", action: #selector(quit), keyEquivalent: "q")
+        let quit = applicationMenu.addItem(withTitle: ui.text("Quit MomentQuota", "退出此刻"), action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         applicationItem.submenu = applicationMenu; main.addItem(applicationItem)
         let editItem = NSMenuItem()
-        let edit = NSMenu(title: "编辑")
-        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let edit = NSMenu(title: ui.text("Edit", "编辑"))
+        edit.addItem(withTitle: ui.text("Undo", "撤销"), action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(.separator())
-        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: ui.text("Cut", "剪切"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: ui.text("Copy", "拷贝"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: ui.text("Paste", "粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: ui.text("Select All", "全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit; main.addItem(editItem)
         NSApp.mainMenu = main
     }

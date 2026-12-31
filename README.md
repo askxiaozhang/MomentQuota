@@ -2,8 +2,12 @@
 
 A native macOS menu bar monitor for Codex and Antigravity quotas, with a floating desktop panel and a focus timer. Built with SwiftUI and AppKit.
 
-单击菜单栏的计时器图标，就能查看 Codex、Antigravity Gemini 和 Claude / GPT 的 **5 小时与每周剩余额度**。菜单显示预计重置时间（北京时间），桌面面板还会显示倒计时。具体模型组和周期以本机客户端返回值为准。
+Click the timer in the menu bar to check remaining quotas. In **Settings → Language**, select **System**, **English** or **简体中文**. The default follows macOS, using English for other languages. In **Time zone**, choose **Local Time** (default), UTC, or a region and city. Reset times and update times use the same zone and your regional clock format. Changes apply immediately and do not affect countdowns.
 
+单击菜单栏的计时器图标，就能查看 Codex、Antigravity Gemini 和 Claude / GPT 的 **5 小时与每周剩余额度**。菜单按所选时区显示预计重置时间，桌面面板还会显示倒计时。具体模型组和周期以本机客户端返回值为准。
+
+- 在「窗口设置 → 语言」选择跟随系统、English 或简体中文。默认跟随 macOS，非中文系统使用英文。
+- 在「时区」选择本地时间、UTC 或地区下的城市。预计重置及更新时间按所选时区和系统地区格式显示，切换后立即生效，不改变倒计时。
 - 每 5 分钟自动刷新，也可以从菜单手动刷新。收起浮窗后继续更新。
 - 浮窗支持置顶、透明度和大小调整。宽度达到 660 点时，两个服务并排显示。
 - 可选专注计时器，支持自定义提醒、暂停、恢复和系统通知。
@@ -19,7 +23,7 @@ bash build.sh
 open build
 ```
 
-将生成的「此刻提醒器.app」移到「应用程序」后打开。构建脚本使用本机临时签名，应用未经 Apple 公证。首次启动会尝试注册登录项，可在系统设置的「通用 → 登录项与扩展」中管理。
+将生成的「MomentQuota.app」移到「应用程序」后打开。构建脚本使用本机临时签名，应用未经 Apple 公证。首次启动会尝试注册登录项，可在系统设置的「通用 → 登录项与扩展」中管理。
 
 ## 数据来源与隐私
 
