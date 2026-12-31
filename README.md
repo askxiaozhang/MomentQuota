@@ -23,7 +23,9 @@ Click the timer in the menu bar to check remaining quotas. In **Settings → Lan
 
 **Requirements:** Apple Silicon Mac, macOS 13 or later, Xcode Command Line Tools (Swift compiler and macOS SDK), and Python 3. No external Swift packages are required.
 
-The app is currently available as source code. Build it locally using the commands below.
+**[Download MomentQuota v1.5.0](https://github.com/askxiaozhang/MomentQuota/releases/tag/v1.5.0)** — the ZIP includes a ready-built Apple Silicon application, ad-hoc signed and not notarized by Apple. Extract the ZIP, move `MomentQuota.app` to Applications, and open it. You can also build locally using the commands below.
+
+**[下载安装包 v1.5.0](https://github.com/askxiaozhang/MomentQuota/releases/tag/v1.5.0)**（Apple Silicon，未经 Apple 公证），也可按下文自行编译。
 
 需要 Apple Silicon Mac、macOS 13 或更高版本、含 Swift 编译器和 macOS SDK 的 Xcode 命令行工具、Python 3。无需第三方 Swift 依赖。
 
